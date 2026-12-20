@@ -774,7 +774,7 @@ fn build_with_limits(
                 }
                 _ => None,
             };
-            if let Some(row) = reference(instruction, isa, flow, kind, graph_index).or_else(paired)
+            if let Some(row) = reference(block, index, isa, flow, kind, graph_index).or_else(paired)
             {
                 if runs.received + rows.len() == limits.references {
                     coverage.budget_limited = true;
@@ -978,16 +978,31 @@ fn import_reference(
 }
 
 fn reference(
-    record: &InstructionRecord,
+    block: &Block,
+    index: usize,
     isa: InstructionSet,
     flow: FlowControl,
     kind: ReferenceKind,
     graph: u32,
 ) -> Option<Row> {
+    let record = &block.instructions[index];
     let (decoded, bytes) = decode_source(record, isa, flow)?;
     let target = decoded.direct_target(record.address)?;
-    if kind != ReferenceKind::Call && !record.successors.contains(&target) {
-        return None;
+    if kind != ReferenceKind::Call {
+        // MIPS branches reach the slot first. Validate the destination on the
+        // slot but keep the branch address and bytes as the reference source.
+        let exit = if isa.is_mips() && record.flow == crate::analysis::MIPS_BEFORE_SLOT {
+            block.instructions.get(index + 1).filter(|slot| {
+                slot.flow == crate::analysis::MIPS_SLOT_END
+                    && slot.address == record.address + 4
+                    && record.successors.as_slice() == [slot.address]
+            })?
+        } else {
+            record
+        };
+        if !exit.successors.contains(&target) {
+            return None;
+        }
     }
     Some(Row {
         target,

@@ -692,3 +692,46 @@ fn unsupported_and_partial_states_are_explicit_from_the_cli() {
         "{error}"
     );
 }
+
+#[test]
+fn mips_branch_references_use_delay_slot_successors() {
+    let scratch = fixtures::Scratch::new("mips-delay-refs");
+    let store = &scratch.0;
+    let mut exe = vec![0u8; 4096];
+    let base = 0x8001_0000u32;
+    exe[..8].copy_from_slice(b"PS-X EXE");
+    exe[16..20].copy_from_slice(&base.to_le_bytes());
+    exe[24..28].copy_from_slice(&base.to_le_bytes());
+    exe[28..32].copy_from_slice(&2048u32.to_le_bytes());
+    // beqz a0,+0x10; li v0,1; j base+0x14; addiu v0,v0,2; li v0,0; jr ra; nop
+    let words = [
+        0x1080_0003u32,
+        0x2402_0001,
+        0x0800_4005,
+        0x2442_0002,
+        0x2402_0000,
+        0x03e0_0008,
+        0,
+    ];
+    for (dst, word) in exe[2048..].chunks_exact_mut(4).zip(words) {
+        dst.copy_from_slice(&word.to_le_bytes());
+    }
+    let id = import(store, &exe);
+    let plan = ok(store, &["sweep-prepare", &id]);
+    let sweep = plan["sweep_id"].as_str().unwrap();
+    ok(store, &["sweep-run", &id, sweep, "--all"]);
+    let index = ok(store, &["xref-build", &id, sweep]);
+    assert_eq!(index["coverage"]["unresolved_direct_sites"], 0);
+    let key = index["index_id"].as_str().unwrap();
+    for (target, kind, source, bytes) in [
+        ("0x80010010", "conditional_branch", base, "03008010"),
+        ("0x80010014", "jump", base + 8, "05400008"),
+    ] {
+        let page = ok(store, &["xref-to", &id, key, target]);
+        assert_eq!(page["total"], 1);
+        let row = &page["references"][0];
+        assert_eq!(row["kind"], kind);
+        assert_eq!(row["source"], source);
+        assert_eq!(row["bytes"], bytes);
+    }
+}
